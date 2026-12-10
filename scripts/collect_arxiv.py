@@ -15,6 +15,7 @@ API = "https://export.arxiv.org/api/query"
 MONTHS = ("2025-01", "2025-02", "2025-03")
 DATA_DIR = ROOT / "data"
 PAGE_SIZE = 200
+SNAPSHOT = ROOT / "benchmarks" / "arxiv_versions.json"
 NS = {
     "atom": "http://www.w3.org/2005/Atom",
     "arxiv": "http://arxiv.org/schemas/atom",
@@ -121,6 +122,56 @@ def load_dataset(data_dir=DATA_DIR, months=MONTHS):
     return records, audit
 
 
+def corpus_digest(records):
+    values = [{**{key: row[key] for key in ("arxiv_id", "versioned_id", "title", "abstract")},
+               "withdrawn": bool(re.search(r"arxiv admin note.*withdrawn", row.get("comment") or "", re.I))}
+              for row in sorted(records, key=lambda row: row["arxiv_id"])]
+    body = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def snapshot_pages(data_dir, snapshot_path):
+    snapshot = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
+    ids = snapshot["papers"]
+    assert ids and len(ids) == len(set(ids))
+    for start in range(0, len(ids), PAGE_SIZE):
+        path = Path(data_dir) / "snapshot" / f"arxiv_{start:05d}.xml"
+        yield path, ids[start:start + PAGE_SIZE]
+
+
+def snapshot_rows(payload, ids):
+    rows, _ = parse_feed(payload)
+    by_id = {row["versioned_id"]: row for row in rows}
+    assert len(rows) == len(by_id) == len(ids) and set(by_id) == set(ids)
+    return [by_id[identifier] for identifier in ids]
+
+
+def load_snapshot(data_dir=DATA_DIR, snapshot_path=SNAPSHOT):
+    records = []
+    for path, ids in snapshot_pages(data_dir, snapshot_path):
+        records.extend(snapshot_rows(path.read_bytes(), ids))
+    snapshot = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
+    assert corpus_digest(records) == snapshot["sha256"], "Snapshot content differs"
+    return records
+
+
+def collect_snapshot(data_dir, client, snapshot_path=SNAPSHOT):
+    count = 0
+    for path, ids in snapshot_pages(data_dir, snapshot_path):
+        if path.exists():
+            snapshot_rows(path.read_bytes(), ids)
+        else:
+            payload, _ = client.fetch({"id_list": ",".join(ids), "max_results": len(ids)})
+            snapshot_rows(payload, ids)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".xml.part")
+            temporary.write_bytes(payload)
+            temporary.replace(path)
+        count += len(ids)
+        print(f"Snapshot: {count} articles", flush=True)
+    load_snapshot(data_dir, snapshot_path)
+
+
 class ArxivClient:
     def __init__(self):
         self.session = requests.Session()
@@ -189,12 +240,20 @@ def collect_month(month, data_dir, client):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--month", choices=MONTHS, help="Collect one month; by default collect the full quarter.")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--month", choices=MONTHS, help="Collect one month; by default collect the full quarter.")
+    source.add_argument("--snapshot", action="store_true", help="Restore the fixed retrieval corpus.")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="Local cache directory (default: data/).")
     parser.add_argument("--offline", action="store_true", help="Validate cached data without network access.")
     args = parser.parse_args()
     months = (args.month,) if args.month else MONTHS
     data_dir = args.data_dir.resolve()
+    if args.snapshot:
+        if not args.offline:
+            collect_snapshot(data_dir, ArxivClient())
+        records = load_snapshot(data_dir)
+        print(f"Ready: {len(records)} articles in {data_dir / 'snapshot'}")
+        return
     if not args.offline:
         client = ArxivClient()
         for month in months:
