@@ -15,8 +15,11 @@ python scripts/collect_arxiv.py
 
 ```bash
 python -m pip install -r requirements-retrieval.txt
+python scripts/collect_arxiv.py --snapshot
 python -m scripts.retrieval evaluate
 ```
+
+Срез восстанавливается по версиям статей из `benchmarks/arxiv_versions.json` в `data/snapshot/`. Проверка без сети: `python scripts/collect_arxiv.py --snapshot --offline`.
 
 Таблицы, график и выводы находятся в `Retrieval.ipynb`. Модели загружаются при первом запуске, расчеты сохраняются в `reports/retrieval/`.
 

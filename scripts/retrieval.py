@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from rank_bm25 import BM25Okapi
 
-from scripts.collect_arxiv import ROOT, load_dataset
+from scripts.collect_arxiv import ROOT, load_snapshot
 
 BENCHMARK = ROOT / "benchmarks" / "questions.jsonl"
 GENERATOR = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -336,7 +336,7 @@ def main():
     generate.add_argument("--output", type=Path, required=True)
     commands.add_parser("evaluate")
     args = parser.parse_args()
-    records, _ = load_dataset()
+    records = load_snapshot()
     passages = build_corpus(records)
     if args.command == "generate":
         generate_questions(passages, args.count, args.output)
