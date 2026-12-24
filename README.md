@@ -34,3 +34,73 @@
 2. Реализовать базовый поиск релевантных фрагментов с помощью BM25.
 3. Добавить семантический поиск с помощью биэнкодера, используя векторные представления запросов и фрагментов текста.
 4. Добавить кросс-энкодер для переранжирования найденных фрагментов по релевантности запросу.
+
+## API поиска
+
+`POST /forward` принимает вопрос на английском. BM25 выбирает 50 фрагментов аннотаций, MiniLM-L6 оценивает каждую пару «вопрос — фрагмент». В ответе приходят лучшие фрагменты, оценки модели и ссылки на версии статей в arXiv.
+
+### Запуск
+
+Нужны Docker с Compose и доступ к arXiv и Hugging Face при первом запуске. В новом клоне один раз создайте `.env` (поля также перечислены в `.env.example`):
+
+```bash
+umask 077
+for key in API_PASSWORD JWT_SECRET POSTGRES_PASSWORD; do
+  printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
+done > .env
+echo 'API_USER=researcher' >> .env
+docker compose up --build -d
+```
+
+Контейнер `prepare` восстанавливает срез из 6274 статей по `benchmarks/arxiv_versions.json` и скачивает ONNX-веса и токенизатор той же ревизии MiniLM-L6, что в `Retrieval.ipynb`. Данные и веса хранятся в томе `assets`. Ход загрузки виден в `docker compose logs -f prepare`. При повторном запуске используются проверенные локальные файлы.
+
+API применяет миграции при старте. Для отдельного запуска подготовки данных и миграций:
+
+```bash
+docker compose run --rm prepare
+docker compose run --rm api alembic upgrade head
+```
+
+История изначально пустая. Записи сохраняются в PostgreSQL в томе `database`. Документация со схемами запросов и ответов — [localhost:8000/docs](http://localhost:8000/docs).
+
+### Пример запроса
+
+```bash
+curl -fsS http://localhost:8000/info
+```
+
+```json
+{"name":"Research Assistant","description":"Поиск фрагментов аннотаций arXiv по вопросу","model":"cross-encoder/ms-marco-MiniLM-L6-v2","passages":14226}
+```
+
+В примерах ниже для работы с JSON используется `jq`. Токен действует один час.
+
+```bash
+. ./.env
+token=$(jq -n --arg u "$API_USER" --arg p "$API_PASSWORD" '{username:$u,password:$p}' |
+  curl -fsS http://localhost:8000/auth/token -H 'Content-Type: application/json' -d @- |
+  jq -er .access_token)
+
+curl -fsS http://localhost:8000/forward -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"What additional feature does ML-Triton provide compared to traditional Triton for GPU programming?","top_k":1}' |
+  jq '.hits[0] | {passage_id, url}'
+```
+
+```json
+{"passage_id":"2503.14985v2:2","url":"https://arxiv.org/abs/2503.14985v2"}
+```
+
+`top_k` — от 1 до 10. Полный ответ содержит также `id` записи истории, текст вопроса, название модели, текст и оценку каждого фрагмента. Обработчик в `app/routes.py` получает тело по схеме Pydantic, пользователя и сессию БД через `Depends`. Поиск в `app/search.py` использует индекс и модель, загруженные при старте. `app/history.py` сохраняет результат через SQLAlchemy до отправки ответа.
+
+`GET /history?q=triton&limit=10&offset=0` возвращает записи пользователя в порядке возрастания `id`. Фильтр ищет подстроку в вопросе без учёта регистра. `GET /history/{id}` читает запись, `DELETE /history/{id}` удаляет её и возвращает 204. Все три маршрута требуют Bearer-токен.
+
+### Тесты
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/pip install -r requirements-api.txt pytest==9.2.0 httpx==0.29.0
+.venv/bin/python -m pytest -q
+```
+
+Тесты API используют временную БД и миграции Alembic. Чтобы включить тест с настоящей MiniLM на двух тестовых аннотациях, перед `pytest` выполните `.venv/bin/python -c 'from scripts.prepare_api import download_model; download_model()'`. Пример с `curl` выше проверяет поиск по полному корпусу.

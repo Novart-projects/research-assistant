@@ -1,0 +1,14 @@
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.cache
+data
+reports
+tmp
+.env
+.env.*
+*.pem
+*.key
+*.ipynb
+*.pdf
