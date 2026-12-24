@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: assistant
+      POSTGRES_DB: assistant
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "assistant", "-d", "assistant"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  prepare:
+    image: research-assistant-api:checkpoint-4
+    pull_policy: never
+    command: ["python", "-m", "scripts.prepare_api"]
+    volumes:
+      - assets:/app/data
+
+  api:
+    image: research-assistant-api:checkpoint-4
+    build: .
+    environment:
+      API_USER: ${API_USER:-researcher}
+      API_PASSWORD: ${API_PASSWORD:?set API_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      prepare:
+        condition: service_completed_successfully
+    volumes:
+      - assets:/app/data:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+
+volumes:
+  database:
+  assets:
